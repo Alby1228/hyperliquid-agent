@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=My Product
+Comment=A hyperliquid-agent application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/hyperliquid-agent.exe %u
+Terminal=false
+Type=Application
+Icon=hyperliquid-agent.exe
+Categories=Utility;
+StartupWMClass=hyperliquid-agent.exe
+
+ 
