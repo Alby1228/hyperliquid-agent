@@ -101,16 +101,27 @@ func (rm *RiskManager) ValidateDecision(decision *config.TradeDecision) error {
 
 	balance := rm.account.GetBalance()
 
-	// 6. Size cap: if decision.Size > balance * MaxPositionPct, reduce to max allowed.
-	maxSize := balance * rm.config.MaxPositionPct
-	if decision.Size > maxSize {
-		decision.Size = maxSize
+	// 6. Notional cap (plan §8): size×price must not exceed
+	//    balance × MaxPositionPct × MaxLeverage. decision.Size is in COIN units;
+	//    MaxPositionPct is stored in percent, hence /100.
+	if decision.EntryPrice > 0 {
+		maxNotional := balance * (rm.config.MaxPositionPct / 100) * float64(rm.config.MaxLeverage)
+		notional := decision.Size * decision.EntryPrice
+		if notional > maxNotional {
+			decision.Size = maxNotional / decision.EntryPrice
+			notional = maxNotional
+		}
+
+		// 6b. Hyperliquid minimum order notional is $10 — abandon smaller orders.
+		if notional < 10 {
+			return fmt.Errorf("order notional $%.2f below Hyperliquid $10 minimum — abandoning", notional)
+		}
 	}
 	if decision.Size <= 0 {
-		return fmt.Errorf("invalid position size: %.2f", decision.Size)
+		return fmt.Errorf("invalid position size: %.4f", decision.Size)
 	}
 
-	// 7. Total exposure check.
+	// 7. Total exposure check (values in USD; percent config /100).
 	totalPositionValue := 0.0
 	for _, pos := range accountState.Positions {
 		totalPositionValue += pos.Size * pos.EntryPrice
@@ -120,7 +131,7 @@ func (rm *RiskManager) ValidateDecision(decision *config.TradeDecision) error {
 		// If market order (entry_price=0), estimate using size only for exposure calc.
 		newPositionValue = decision.Size
 	}
-	maxExposure := balance * rm.config.MaxTotalExposurePct
+	maxExposure := balance * (rm.config.MaxTotalExposurePct / 100)
 	if totalPositionValue+newPositionValue > maxExposure {
 		return fmt.Errorf("total exposure would exceed limit: %.2f + %.2f > %.2f",
 			totalPositionValue, newPositionValue, maxExposure)

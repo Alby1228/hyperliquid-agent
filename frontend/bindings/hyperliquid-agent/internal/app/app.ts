@@ -8,6 +8,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as db$0 from "../db/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -94,11 +97,43 @@ export function GetAgentStatus(): $CancellablePromise<config$0.AgentStatus | nul
 }
 
 /**
+ * GetAgentStatuses returns per-agent aggregates (last vote, totals, current
+ * weight and Sharpe) for the Agents page status cards. Always returns all
+ * five voting agents; agents without data yet get zero values and the
+ * cold-start equal weight.
+ */
+export function GetAgentStatuses(): $CancellablePromise<$models.AgentStatusInfo[] | null> {
+    return $Call.ByID(844436519);
+}
+
+/**
+ * GetAgentVotesForCycle returns all agent votes for one decision cycle.
+ */
+export function GetAgentVotesForCycle(cycleID: string): $CancellablePromise<db$0.AgentVoteRecord[] | null> {
+    return $Call.ByID(3113106341, cycleID);
+}
+
+/**
  * GetCandles fetches OHLCV candles. Returns empty until real market data
  * integration is complete.
  */
 export function GetCandles(coin: string, interval: string, limit: number): $CancellablePromise<config$0.Candle[] | null> {
     return $Call.ByID(327016030, coin, interval, limit);
+}
+
+/**
+ * GetDecisionCycles returns paginated decision cycles, newest first.
+ */
+export function GetDecisionCycles(page: number, limit: number): $CancellablePromise<db$0.DecisionCycle[] | null> {
+    return $Call.ByID(2821256253, page, limit);
+}
+
+/**
+ * GetLatestCycleVotes returns the votes of the most recent decision cycle,
+ * used by the Agents page "current round" table.
+ */
+export function GetLatestCycleVotes(): $CancellablePromise<db$0.AgentVoteRecord[] | null> {
+    return $Call.ByID(2111015204);
 }
 
 /**
@@ -167,10 +202,24 @@ export function GetTradeHistory(page: number, limit: number): $CancellablePromis
 }
 
 /**
+ * GetVetoedCycles returns decision cycles that were vetoed, newest first.
+ */
+export function GetVetoedCycles(limit: number): $CancellablePromise<db$0.DecisionCycle[] | null> {
+    return $Call.ByID(1318742962, limit);
+}
+
+/**
  * GetWalletStatus returns the current wallet connection state.
  */
 export function GetWalletStatus(): $CancellablePromise<{ [_ in string]?: any } | null> {
     return $Call.ByID(2724055995);
+}
+
+/**
+ * GetWeightHistory returns all weekly Sharpe/weight snapshots, newest week first.
+ */
+export function GetWeightHistory(): $CancellablePromise<db$0.WeightSnapshot[] | null> {
+    return $Call.ByID(2041245788);
 }
 
 /**
@@ -206,7 +255,8 @@ export function ResumeAgent(): $CancellablePromise<void> {
 }
 
 /**
- * SaveAIConfig persists the AI configuration to the database.
+ * SaveAIConfig persists the AI configuration to the database and
+ * propagates changes to the AI provider and agent models at runtime.
  */
 export function SaveAIConfig(cfg: config$0.AIConfig | null): $CancellablePromise<void> {
     return $Call.ByID(1242298181, cfg);
@@ -284,7 +334,8 @@ export function SubmitSignature(signatureJSON: string): $CancellablePromise<void
 }
 
 /**
- * TestAIConnection validates the AI configuration without making a real call.
+ * TestAIConnection validates the AI configuration and performs a real
+ * API probe (a minimal chat request) via the engine's provider.
  */
 export function TestAIConnection(cfg: config$0.AIConfig | null): $CancellablePromise<void> {
     return $Call.ByID(2304308134, cfg);

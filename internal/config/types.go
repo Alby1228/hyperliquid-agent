@@ -5,7 +5,8 @@ type AIConfig struct {
 	Provider     string  `json:"provider"`      // "openai" | "deepseek" | "anthropic" | "custom"
 	BaseURL      string  `json:"base_url"`
 	APIKey       string  `json:"api_key"`       // AES encrypted at rest
-	Model        string  `json:"model"`
+	Model        string  `json:"model"`         // default model; chief/tech/derivatives use this
+	LightModel   string  `json:"light_model"`   // optional lighter/cheaper model for sentiment + onchain
 	SystemPrompt string  `json:"system_prompt"`
 	Temperature  float64 `json:"temperature"`
 	MaxTokens    int     `json:"max_tokens"`
@@ -18,12 +19,18 @@ type ScannerConfig struct {
 	WeightVolumeSurge     float64  `json:"weight_volume_surge"`
 	WeightFundingExtreme  float64  `json:"weight_funding_extreme"`
 	WeightMarketCap       float64  `json:"weight_market_cap"`
+	WeightLiquidity       float64  `json:"weight_liquidity"`
+	WeightListingAge      float64  `json:"weight_listing_age"`
+	MinDailyVolumeUSD     float64  `json:"min_daily_volume_usd"`
 	NewListingMaxHours    int      `json:"new_listing_max_hours"`
 	VolumeSurgeMultiplier float64  `json:"volume_surge_multiplier"`
 	FundingRateThreshold  float64  `json:"funding_rate_threshold"`
 	MaxMarketCapUSD       float64  `json:"max_market_cap_usd"`
 	TopNCandidates        int      `json:"top_n_candidates"`
 	ScanIntervalSeconds   int      `json:"scan_interval_seconds"`
+	// DecisionIntervalMinutes throttles the multi-agent LLM decision pipeline
+	// (plan: 15m–1h). The scan tick itself stays fast for SL/TP and status.
+	DecisionIntervalMinutes int    `json:"decision_interval_minutes"`
 	AllowedCoins          []string `json:"allowed_coins"`
 	BlockedCoins          []string `json:"blocked_coins"`
 	MinScoreThreshold     float64  `json:"min_score_threshold"`

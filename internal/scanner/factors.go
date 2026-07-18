@@ -110,6 +110,55 @@ func fundingExtremeFactor(fundingRate, threshold float64) float64 {
 	return (absFunding / threshold) * 100.0
 }
 
+// MinDailyVolumeUSD is the default minimum 24h volume in USD for the liquidity filter.
+// Coins with volume below this are hard-excluded (score 0).
+const MinDailyVolumeUSD = 100_000.0
+
+// MinListingHours is the minimum number of hours a coin must be listed before
+// it is eligible for trading (14 days = 336 hours).
+const MinListingHours = 336.0
+
+// LiquidityFactor scores coins based on 24h volume as a proxy for order-book depth.
+// Returns 0 (hard exclude) if volume24h < MinDailyVolumeUSD.
+func LiquidityFactor(coin config.CoinData, _ CoinMeta, _ float64) float64 {
+	return liquidityFactor(coin.Volume24h, MinDailyVolumeUSD)
+}
+
+// LiquidityFactorWithMinVolume creates a liquidity factor with a custom minimum daily volume.
+func LiquidityFactorWithMinVolume(minVolumeUSD float64) FactorFunc {
+	return func(coin config.CoinData, _ CoinMeta, _ float64) float64 {
+		return liquidityFactor(coin.Volume24h, minVolumeUSD)
+	}
+}
+
+func liquidityFactor(volume24h, minVolumeUSD float64) float64 {
+	if minVolumeUSD <= 0 {
+		return 100
+	}
+	if volume24h < minVolumeUSD {
+		return 0
+	}
+	score := (volume24h / minVolumeUSD) * 100.0
+	return math.Min(score, 100.0)
+}
+
+// ListingAgeFilter is a hard gate that returns 0 if the coin has been listed
+// for fewer than MinListingHours (14 days). Returns 50 (neutral) when passed.
+// Coins with unknown listing time (FirstSeenAt == 0) are allowed through.
+func ListingAgeFilter(_ config.CoinData, meta CoinMeta, _ float64) float64 {
+	if meta.FirstSeenAt == 0 {
+		return 50 // Unknown listing time — allow through.
+	}
+	hours := float64(time.Now().Unix()-meta.FirstSeenAt) / 3600.0
+	if hours < 0 {
+		hours = 0
+	}
+	if hours < MinListingHours {
+		return 0 // Hard exclude — listed too recently.
+	}
+	return 50 // Passed the filter.
+}
+
 // MarketCapFactor scores coins with lower open interest higher.
 // Lower OI = higher score (more room to grow).
 func MarketCapFactor(coin config.CoinData, _ CoinMeta, _ float64) float64 {

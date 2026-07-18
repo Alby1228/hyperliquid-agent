@@ -36,6 +36,8 @@ func NewScanner(cfg *config.ScannerConfig) *Scanner {
 	s.factors["volume_surge"] = VolumeSurgeFactorWithMultiplier(cfg.VolumeSurgeMultiplier)
 	s.factors["funding_extreme"] = FundingExtremeFactorWithThreshold(cfg.FundingRateThreshold)
 	s.factors["market_cap"] = MarketCapFactorWithMax(cfg.MaxMarketCapUSD)
+	s.factors["liquidity"] = LiquidityFactorWithMinVolume(cfg.MinDailyVolumeUSD)
+	s.factors["listing_age"] = ListingAgeFilter
 
 	return s
 }
@@ -60,6 +62,9 @@ func (s *Scanner) UpdateConfig(cfg *config.ScannerConfig) {
 	}
 	if cfg.MaxMarketCapUSD != oldCfg.MaxMarketCapUSD {
 		s.factors["market_cap"] = MarketCapFactorWithMax(cfg.MaxMarketCapUSD)
+	}
+	if cfg.MinDailyVolumeUSD != oldCfg.MinDailyVolumeUSD {
+		s.factors["liquidity"] = LiquidityFactorWithMinVolume(cfg.MinDailyVolumeUSD)
 	}
 }
 
@@ -126,12 +131,24 @@ func (s *Scanner) Scan(snapshot *config.MarketSnapshot, accountState interface{}
 		avgVol := s.averageVolume(coinName)
 		s.mu.RUnlock()
 
+		// Hard gate: listing age filter — skip coins listed too recently.
+		if laFn, ok := s.factors["listing_age"]; ok {
+			if laFn(cd, meta, avgVol) == 0 {
+				continue
+			}
+		}
+
 		factorScores := make(map[string]float64, len(s.factors))
 		var totalScore float64
 
 		for name, fn := range s.factors {
 			score := fn(cd, meta, avgVol)
 			factorScores[name] = score
+
+			// listing_age is a hard gate, not a weighted scoring factor.
+			if name == "listing_age" {
+				continue
+			}
 
 			// Apply weight.
 			weight := s.getFactorWeight(name)
@@ -205,6 +222,10 @@ func (s *Scanner) getFactorWeight(name string) float64 {
 		return s.config.WeightFundingExtreme
 	case "market_cap":
 		return s.config.WeightMarketCap
+	case "liquidity":
+		return s.config.WeightLiquidity
+	case "listing_age":
+		return s.config.WeightListingAge
 	default:
 		return 0.1
 	}
@@ -244,12 +265,14 @@ func hoursSince(ts int64) float64 {
 
 // LogFactors logs the factor scores for debugging.
 func (s *Scanner) LogFactors(coin string, scores map[string]float64) {
-	log.Printf("[scanner] %s factors: listing=%.1f vol=%.1f surge=%.1f funding=%.1f cap=%.1f",
+	log.Printf("[scanner] %s factors: listing=%.1f vol=%.1f surge=%.1f funding=%.1f cap=%.1f liquidity=%.1f listing_age=%.1f",
 		coin,
 		scores["new_listing"],
 		scores["volatility"],
 		scores["volume_surge"],
 		scores["funding_extreme"],
 		scores["market_cap"],
+		scores["liquidity"],
+		scores["listing_age"],
 	)
 }

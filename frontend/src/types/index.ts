@@ -5,6 +5,7 @@ export interface AIConfig {
   base_url: string;
   api_key: string;
   model: string;
+  light_model: string;
   system_prompt: string;
   temperature: number;
   max_tokens: number;
@@ -16,12 +17,16 @@ export interface ScannerConfig {
   weight_volume_surge: number;
   weight_funding_extreme: number;
   weight_market_cap: number;
+  weight_liquidity: number;
+  weight_listing_age: number;
+  min_daily_volume_usd: number;
   new_listing_max_hours: number;
   volume_surge_multiplier: number;
   funding_rate_threshold: number;
   max_market_cap_usd: number;
   top_n_candidates: number;
   scan_interval_seconds: number;
+  decision_interval_minutes: number;
   allowed_coins: string[];
   blocked_coins: string[];
   min_score_threshold: number;
@@ -171,4 +176,76 @@ export interface CoinData {
 
 export interface MarketSnapshot {
   coins: Record<string, CoinData>;
+}
+
+// === Multi-Agent Types ===
+
+export interface AgentVote {
+  agent: string;           // "tech"|"derivatives"|"sentiment"|"onchain"|"risk"
+  direction: string;       // "long"|"short"|"flat"
+  confidence: number;      // 0-1
+  size_fraction: number;   // 0-1
+  veto: boolean;
+  veto_reason: string;
+  rationale: string;
+  entry_price: number;
+}
+
+export interface ChiefDecision {
+  action: string;          // "open_long"|"open_short"|"close"|"hold"
+  size_fraction: number;
+  rationale: string;
+}
+
+export interface DecisionCycle {
+  cycle_id: string;
+  symbol: string;
+  timestamp: number;
+  trigger: string;
+  consensus_met: boolean;
+  consensus_direction: string;
+  vetoed: boolean;
+  weighted_score: number;
+  chief_action: string;
+  chief_size_fraction: number;
+  chief_rationale: string;
+  order_result: string;
+  created_at: number;
+}
+
+export interface AgentVoteRecord {
+  id: number;
+  cycle_id: string;
+  agent: string;
+  direction: string;
+  confidence: number;
+  size_fraction: number;
+  veto: boolean;
+  veto_reason: string;
+  rationale: string;
+  virtual_pnl: number;
+  entry_price: number;
+  exit_price: number;
+  created_at: number;
+}
+
+export interface WeightSnapshot {
+  id: number;
+  week_start: string;
+  agent: string;
+  sharpe_ratio: number;
+  weight: number;
+  non_flat_count: number;
+  mean_return: number;
+  std_return: number;
+  created_at: number;
+}
+
+export interface AgentStatusInfo {
+  agent: string;
+  last_vote: AgentVote | null;
+  total_votes: number;
+  veto_count: number;
+  current_weight: number;
+  current_sharpe: number;
 }

@@ -8,6 +8,7 @@ func LoadDefaults() (AIConfig, ScannerConfig, RiskConfig, NetworkConfig) {
 		BaseURL:      "https://api.openai.com/v1",
 		APIKey:       "",
 		Model:        "gpt-4o",
+		LightModel:   "gpt-4o-mini",
 		SystemPrompt: `You are a professional cryptocurrency trading agent operating on the Hyperliquid exchange. Your task is to analyze market data provided to you for a set of candidate coins and give a single trade decision.
 
 You MUST respond with ONLY a valid JSON object and nothing else. The JSON must conform to this schema:
@@ -43,12 +44,16 @@ You MUST respond with ONLY a valid JSON object and nothing else. The JSON must c
 		WeightVolumeSurge:     20.0,
 		WeightFundingExtreme:  15.0,
 		WeightMarketCap:       20.0,
+		WeightLiquidity:       0.1,
+		WeightListingAge:      0.05,
+		MinDailyVolumeUSD:     100_000,
 		NewListingMaxHours:    72,
 		VolumeSurgeMultiplier: 3.0,
 		FundingRateThreshold:  0.005,
 		MaxMarketCapUSD:       50_000_000_000,
 		TopNCandidates:        20,
 		ScanIntervalSeconds:   60,
+		DecisionIntervalMinutes: 60,
 		AllowedCoins:          []string{},
 		BlockedCoins:          []string{},
 		MinScoreThreshold:     30.0,
@@ -56,11 +61,11 @@ You MUST respond with ONLY a valid JSON object and nothing else. The JSON must c
 
 	risk := RiskConfig{
 		PositionSizeUSD:        100.0,
-		MaxPositionPct:         100.0,
+		MaxPositionPct:         30.0, // plan §8: 30% of equity per position
 		MaxTotalExposurePct:    200.0,
-		MaxConcurrentPositions: 5,
+		MaxConcurrentPositions: 2, // plan: hold ≤2–3 concurrently
 		DefaultLeverage:        3,
-		MaxLeverage:            10,
+		MaxLeverage:            3, // plan §8 default: 3x (min with per-coin cap)
 		StopLossPct:            2.0,
 		TakeProfitPct:          4.0,
 		TrailingStopPct:        1.5,

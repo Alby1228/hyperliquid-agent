@@ -7,5 +7,6 @@ export {
 };
 
 export type {
+    AgentStatusInfo,
     SignerService
 } from "./models.js";

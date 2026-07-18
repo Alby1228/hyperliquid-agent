@@ -12,10 +12,12 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	_ "modernc.org/sqlite"
 
+	"hyperliquid-agent/internal/agents"
 	"hyperliquid-agent/internal/ai"
 	"hyperliquid-agent/internal/app"
 	"hyperliquid-agent/internal/config"
 	"hyperliquid-agent/internal/core"
+	"hyperliquid-agent/internal/datafeeds"
 	"hyperliquid-agent/internal/db"
 	"hyperliquid-agent/internal/exchange"
 	"hyperliquid-agent/internal/scanner"
@@ -88,15 +90,46 @@ func main() {
 	scannerInst := scanner.NewScanner(scannerCfg)
 
 	// ---------------------------------------------------------------
-	// 7. Create AI provider, prompt builder, and decision parser.
+	// 7. Create AI provider (shared across all LLM agents).
 	// ---------------------------------------------------------------
 	aiProvider := ai.NewOpenAIProvider(aiCfg)
+
+	// ---------------------------------------------------------------
+	// 8. Create multi-agent orchestrator (6 agents).
+	//    5 voting agents (tech/derivatives/sentiment/onchain/risk) +
+	//    1 chief decision agent.
+	// ---------------------------------------------------------------
+	techAgent := agents.NewTechAgent(aiProvider)
+	derivAgent := agents.NewDerivativesAgent(aiProvider)
+	sentAgent := agents.NewSentimentAgent(aiProvider)
+	onchainAgent := agents.NewOnchainAgent(aiProvider)
+	riskAgent := core.NewRiskAgent(riskMgr)
+	chiefAgent := agents.NewChiefAgent(aiProvider)
+
+	orchestrator := agents.NewOrchestrator(
+		techAgent, derivAgent, sentAgent, onchainAgent, riskAgent,
+		chiefAgent,
+	)
+	// Seed agent models from config (heavy model for tech/derivatives/chief,
+	// light model for sentiment/onchain per plan).
+	orchestrator.UpdateModels(aiCfg)
+
+	// ---------------------------------------------------------------
+	// 9. Create external data feed service (F&G, CryptoPanic, DeFiLlama).
+	// ---------------------------------------------------------------
+	dataFeedCfg := &datafeeds.DataFeedConfig{
+		CryptoPanicToken: "", // set via env or hardcode for free tier
+	}
+	dataFeedSvc := datafeeds.NewService(dataFeedCfg)
+	dataFeedSvc.Start(ctx)
+
+	// ---------------------------------------------------------------
+	// 10. Create the trading engine (now with multi-agent pipeline).
+	// ---------------------------------------------------------------
+	// Legacy components kept for backward-compatible single-AI path.
 	promptBuilder := ai.NewPromptBuilder(aiCfg.SystemPrompt)
 	decisionParser := ai.NewDecisionParser()
 
-	// ---------------------------------------------------------------
-	// 8. Create the trading engine.
-	// ---------------------------------------------------------------
 	engine := core.NewEngine(
 		marketData,
 		accountSvc,
@@ -106,6 +139,8 @@ func main() {
 		aiProvider,
 		promptBuilder,
 		decisionParser,
+		orchestrator,
+		dataFeedSvc,
 		database,
 		scannerCfg,
 		riskCfg,
@@ -113,7 +148,7 @@ func main() {
 	)
 
 	// ---------------------------------------------------------------
-	// 9. Create wallet session manager.
+	// 11. Create wallet session manager.
 	// ---------------------------------------------------------------
 	sessionMgr := wallet.NewSessionManager(database)
 	if sess, err := sessionMgr.LoadSession(); err == nil && sess != nil && sess.IsConnected {
@@ -124,7 +159,7 @@ func main() {
 	}
 
 	// ---------------------------------------------------------------
-	// 10. Create the App Wails service (bridges Go ↔ frontend).
+	// 11. Create the App Wails service (bridges Go ↔ frontend).
 	// ---------------------------------------------------------------
 	appService := app.NewApp(
 		database,
@@ -144,7 +179,7 @@ func main() {
 	log.Printf("[main] signer initialized for network=%s", netCfg.Network)
 
 	// ---------------------------------------------------------------
-	// 11. Create Wails application.
+	// 12. Create Wails application.
 	// ---------------------------------------------------------------
 	wailsApp := application.New(application.Options{
 		Name:        "Hyperliquid Trading Agent",
@@ -161,7 +196,7 @@ func main() {
 	})
 
 	// ---------------------------------------------------------------
-	// 12. Create main window.
+	// 13. Create main window.
 	// ---------------------------------------------------------------
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:  "Hyperliquid Trading Agent",
@@ -172,7 +207,7 @@ func main() {
 	})
 
 	// ---------------------------------------------------------------
-	// 13. Graceful shutdown on SIGINT / SIGTERM.
+	// 14. Graceful shutdown on SIGINT / SIGTERM.
 	// ---------------------------------------------------------------
 	go func() {
 		sigCh := make(chan os.Signal, 1)
@@ -181,10 +216,11 @@ func main() {
 		log.Println("[main] shutting down...")
 		engine.Stop()
 		marketData.Stop()
+		dataFeedSvc.Stop()
 	}()
 
 	// ---------------------------------------------------------------
-	// 14. Run the application.
+	// 15. Run the application.
 	// ---------------------------------------------------------------
 	if err := wailsApp.Run(); err != nil {
 		log.Fatal(err)
@@ -208,6 +244,8 @@ func (a engineAdapter) IsRunning() bool                             { return a.e
 func (a engineAdapter) GetStatus() *config.AgentStatus              { return a.e.GetStatus() }
 func (a engineAdapter) UpdateScannerConfig(c *config.ScannerConfig) { a.e.UpdateScannerConfig(c) }
 func (a engineAdapter) UpdateRiskConfig(c *config.RiskConfig)       { a.e.UpdateRiskConfig(c) }
+func (a engineAdapter) UpdateAIConfig(c *config.AIConfig)           { a.e.UpdateAIConfig(c) }
+func (a engineAdapter) TestAIConnection(ctx context.Context) error   { return a.e.TestAIConnection(ctx) }
 func (a engineAdapter) GetLastError() string                        { return a.e.GetLastError() }
 
 // ---- MarketDataAdapter ----

@@ -9,12 +9,16 @@ const DEFAULTS: ScannerConfig = {
   weight_volume_surge: 20,
   weight_funding_extreme: 15,
   weight_market_cap: 20,
+  weight_liquidity: 0.1,
+  weight_listing_age: 0.05,
+  min_daily_volume_usd: 100_000,
   new_listing_max_hours: 72,
   volume_surge_multiplier: 3,
   funding_rate_threshold: 0.005,
   max_market_cap_usd: 50_000_000_000,
   top_n_candidates: 20,
   scan_interval_seconds: 60,
+  decision_interval_minutes: 60,
   allowed_coins: [],
   blocked_coins: [],
   min_score_threshold: 30,
@@ -30,22 +34,28 @@ export default function StrategyConfigPage() {
   const [whitelistInput, setWhitelistInput] = useState('');
   const [blacklistInput, setBlacklistInput] = useState('');
 
+  // Older saved configs predate decision_interval_minutes — fall back to 60m.
+  const normalize = (c: ScannerConfig): ScannerConfig => ({
+    ...c,
+    decision_interval_minutes: c.decision_interval_minutes || 60,
+  });
+
   // Auto-load from backend on mount.
   useEffect(() => {
     loadScannerConfig().then((c) => {
-      if (c && c.top_n_candidates > 0) setCfg(c);
+      if (c && c.top_n_candidates > 0) setCfg(normalize(c));
     });
   }, []);
 
   // Sync from store when it changes.
   useEffect(() => {
-    if (storedCfg && storedCfg.top_n_candidates > 0) setCfg(storedCfg);
+    if (storedCfg && storedCfg.top_n_candidates > 0) setCfg(normalize(storedCfg));
   }, [storedCfg]);
 
   const loadFromBackend = async () => {
     try {
       const c = await loadScannerConfig();
-      if (c && c.top_n_candidates > 0) setCfg(c);
+      if (c && c.top_n_candidates > 0) setCfg(normalize(c));
     } catch {}
   };
 
@@ -124,6 +134,7 @@ export default function StrategyConfigPage() {
           <h3 className="text-sm font-semibold text-white mb-4">扫描设置</h3>
           <NumField label="候选币种数量" value={cfg.top_n_candidates} onChange={(v) => update('top_n_candidates', v)} />
           <NumField label="扫描间隔 (秒)" value={cfg.scan_interval_seconds} onChange={(v) => update('scan_interval_seconds', v)} />
+          <NumField label="决策周期 (分钟)" value={cfg.decision_interval_minutes} onChange={(v) => update('decision_interval_minutes', v)} />
           <NumField label="最低评分阈值" value={cfg.min_score_threshold} onChange={(v) => update('min_score_threshold', v)} />
         </div>
 

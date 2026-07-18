@@ -15,7 +15,16 @@ export interface AIConfig {
      * AES encrypted at rest
      */
     "api_key": string;
+
+    /**
+     * default model; chief/tech/derivatives use this
+     */
     "model": string;
+
+    /**
+     * optional lighter/cheaper model for sentiment + onchain
+     */
+    "light_model": string;
     "system_prompt": string;
     "temperature": number;
     "max_tokens": number;
@@ -185,12 +194,21 @@ export interface ScannerConfig {
     "weight_volume_surge": number;
     "weight_funding_extreme": number;
     "weight_market_cap": number;
+    "weight_liquidity": number;
+    "weight_listing_age": number;
+    "min_daily_volume_usd": number;
     "new_listing_max_hours": number;
     "volume_surge_multiplier": number;
     "funding_rate_threshold": number;
     "max_market_cap_usd": number;
     "top_n_candidates": number;
     "scan_interval_seconds": number;
+
+    /**
+     * DecisionIntervalMinutes throttles the multi-agent LLM decision pipeline
+     * (plan: 15m–1h). The scan tick itself stays fast for SL/TP and status.
+     */
+    "decision_interval_minutes": number;
     "allowed_coins": string[] | null;
     "blocked_coins": string[] | null;
     "min_score_threshold": number;

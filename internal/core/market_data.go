@@ -10,6 +10,7 @@ import (
 
 	hyperliquid "github.com/sonirico/go-hyperliquid"
 
+	"hyperliquid-agent/internal/agents"
 	"hyperliquid-agent/internal/config"
 	"hyperliquid-agent/internal/db"
 	"hyperliquid-agent/internal/exchange"
@@ -37,6 +38,7 @@ type MarketDataService struct {
 	lastMetaUpdate time.Time
 	stopCh         chan struct{}
 	wsConnected    bool
+	candles        map[string][]agents.CandleData
 }
 
 // NewMarketDataService creates a new MarketDataService.
@@ -45,6 +47,7 @@ func NewMarketDataService(client *exchange.Client, db *sql.DB) *MarketDataServic
 		client:  client,
 		db:      db,
 		allMids: make(map[string]string),
+		candles: make(map[string][]agents.CandleData),
 		stopCh:  make(chan struct{}),
 	}
 }
@@ -167,6 +170,117 @@ func (s *MarketDataService) WatchCoins(coins []string) {
 	}
 	for _, coin := range coins {
 		s.WatchCoinOrderBook(coin)
+	}
+}
+
+// SubscribeCoinCandles preloads historical 1h candles from the REST API
+// and subscribes to live candle updates via WebSocket for the given coin.
+func (s *MarketDataService) SubscribeCoinCandles(coin string) {
+	// Preload up to 200 historical 1h candles from REST so indicators
+	// have data immediately instead of waiting hours for WS to fill.
+	ctx := context.Background()
+	endTime := time.Now().Unix()
+	startTime := endTime - 200*3600 // 200 hours back
+
+	restCandles, err := s.client.GetCandles(ctx, coin, "1h", startTime, endTime)
+	if err != nil {
+		log.Printf("[market_data] preload candles %s: %v", coin, err)
+	} else if len(restCandles) > 0 {
+		cd := make([]agents.CandleData, 0, len(restCandles))
+		for _, c := range restCandles {
+			cd = append(cd, candleFromHyperliquid(c))
+		}
+		s.mu.Lock()
+		s.candles[coin] = cd
+		s.mu.Unlock()
+		log.Printf("[market_data] preloaded %d candles for %s", len(cd), coin)
+	}
+
+	// Subscribe to live candle updates via WebSocket.
+	if s.wsManager == nil || !s.wsConnected {
+		return
+	}
+
+	if err := s.wsManager.SubscribeCandles(coin, "1h", func(c hyperliquid.Candle, err error) {
+		if err != nil {
+			log.Printf("[market_data] candle WS error for %s: %v", coin, err)
+			return
+		}
+		s.handleCandleUpdate(coin, c)
+	}); err != nil {
+		log.Printf("[market_data] subscribe candles %s: %v", coin, err)
+	}
+}
+
+// handleCandleUpdate appends a live candle from WebSocket to the cache.
+func (s *MarketDataService) handleCandleUpdate(coin string, c hyperliquid.Candle) {
+	cd := candleFromHyperliquid(c)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing := s.candles[coin]
+
+	// Replace the last candle if it has the same open time (live update
+	// for the current forming candle), otherwise append a new one.
+	if len(existing) > 0 && existing[len(existing)-1].Time == cd.Time {
+		existing[len(existing)-1] = cd
+	} else {
+		existing = append(existing, cd)
+	}
+
+	// Prune to keep at most 200 candles per symbol.
+	if len(existing) > 200 {
+		existing = existing[len(existing)-200:]
+	}
+
+	s.candles[coin] = existing
+}
+
+// GetCandles returns a copy of the cached candles for a coin (thread-safe).
+// Returns nil if no candles have been collected yet.
+func (s *MarketDataService) GetCandles(coin string) []agents.CandleData {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	candles := s.candles[coin]
+	if len(candles) == 0 {
+		return nil
+	}
+
+	cp := make([]agents.CandleData, len(candles))
+	copy(cp, candles)
+	return cp
+}
+
+// WatchCoinCandles subscribes to candle updates for a list of coins.
+// Coins that already have candle data are skipped.
+func (s *MarketDataService) WatchCoinCandles(coins []string) {
+	for _, coin := range coins {
+		// Skip if we already have candles for this coin.
+		if len(s.GetCandles(coin)) > 0 {
+			continue
+		}
+		s.SubscribeCoinCandles(coin)
+	}
+}
+
+// candleFromHyperliquid converts a hyperliquid.Candle (string OHLCV fields)
+// to an agents.CandleData (float64 fields, Time in unix seconds).
+func candleFromHyperliquid(c hyperliquid.Candle) agents.CandleData {
+	open, _ := strconv.ParseFloat(c.Open, 64)
+	high, _ := strconv.ParseFloat(c.High, 64)
+	low, _ := strconv.ParseFloat(c.Low, 64)
+	close, _ := strconv.ParseFloat(c.Close, 64)
+	volume, _ := strconv.ParseFloat(c.Volume, 64)
+
+	return agents.CandleData{
+		Time:   c.TimeOpen / 1000, // millis -> unix seconds
+		Open:   open,
+		High:   high,
+		Low:    low,
+		Close:  close,
+		Volume: volume,
 	}
 }
 

@@ -10,6 +10,11 @@ import type {
   NetworkConfig,
   Order,
   Trade,
+  AgentVote,
+  ChiefDecision,
+  DecisionCycle,
+  WeightSnapshot,
+  AgentStatusInfo,
 } from '../types';
 
 interface AppState {
@@ -39,6 +44,14 @@ interface AppState {
   // Logs
   logs: LogEntry[];
 
+  // Multi-Agent System
+  agentVotes: AgentVote[];
+  chiefDecision: ChiefDecision | null;
+  decisionCycles: DecisionCycle[];
+  weightHistory: WeightSnapshot[];
+  agentStatuses: AgentStatusInfo[];
+  vetoedCycles: DecisionCycle[];
+
   // Actions
   setAgentRunning: (running: boolean) => void;
   setAgentStatus: (status: AgentStatus) => void;
@@ -53,6 +66,14 @@ interface AppState {
   setNetworkConfig: (cfg: NetworkConfig) => void;
   addLog: (log: LogEntry) => void;
   setLogs: (logs: LogEntry[]) => void;
+
+  // Multi-Agent Actions
+  setAgentVotes: (votes: AgentVote[]) => void;
+  setChiefDecision: (d: ChiefDecision | null) => void;
+  setDecisionCycles: (cycles: DecisionCycle[]) => void;
+  setWeightHistory: (history: WeightSnapshot[]) => void;
+  setAgentStatuses: (statuses: AgentStatusInfo[]) => void;
+  setVetoedCycles: (cycles: DecisionCycle[]) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -70,6 +91,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   riskConfig: null,
   networkConfig: null,
   logs: [],
+
+  // Multi-Agent initial state
+  agentVotes: [],
+  chiefDecision: null,
+  decisionCycles: [],
+  weightHistory: [],
+  agentStatuses: [],
+  vetoedCycles: [],
 
   setAgentRunning: (running: boolean) => set({ agentRunning: running }),
 
@@ -100,4 +129,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addLog: (log: LogEntry) => set((state) => ({ logs: [...state.logs, log] })),
   setLogs: (logs: LogEntry[]) => set({ logs }),
+
+  // Multi-Agent Actions
+  setAgentVotes: (votes: AgentVote[]) => set({ agentVotes: votes }),
+  setChiefDecision: (d: ChiefDecision | null) => set({ chiefDecision: d }),
+  setDecisionCycles: (cycles: DecisionCycle[]) => set({ decisionCycles: cycles }),
+  setWeightHistory: (history: WeightSnapshot[]) => set({ weightHistory: history }),
+  setAgentStatuses: (statuses: AgentStatusInfo[]) => set({ agentStatuses: statuses }),
+  setVetoedCycles: (cycles: DecisionCycle[]) => set({ vetoedCycles: cycles }),
 }));

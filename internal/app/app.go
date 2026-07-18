@@ -30,6 +30,8 @@ type EngineService interface {
 	GetStatus() *config.AgentStatus
 	UpdateScannerConfig(cfg *config.ScannerConfig)
 	UpdateRiskConfig(cfg *config.RiskConfig)
+	UpdateAIConfig(cfg *config.AIConfig)
+	TestAIConnection(ctx context.Context) error
 	GetLastError() string
 }
 
@@ -485,7 +487,8 @@ func (a *App) GetAIConfig() config.AIConfig {
 	return cfg
 }
 
-// SaveAIConfig persists the AI configuration to the database.
+// SaveAIConfig persists the AI configuration to the database and
+// propagates changes to the AI provider and agent models at runtime.
 func (a *App) SaveAIConfig(cfg *config.AIConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -493,11 +496,16 @@ func (a *App) SaveAIConfig(cfg *config.AIConfig) error {
 	if err := db.SaveConfig(a.db, db.ConfigKeyAIConfig, cfg); err != nil {
 		return fmt.Errorf("failed to save AI config: %w", err)
 	}
-	a.addLog("INFO", "AI configuration saved")
+	// Propagate to engine → provider + agent models (hot reload).
+	if a.engine != nil {
+		a.engine.UpdateAIConfig(cfg)
+	}
+	a.addLog("INFO", fmt.Sprintf("AI configuration saved (model=%s)", cfg.Model))
 	return nil
 }
 
-// TestAIConnection validates the AI configuration without making a real call.
+// TestAIConnection validates the AI configuration and performs a real
+// API probe (a minimal chat request) via the engine's provider.
 func (a *App) TestAIConnection(cfg *config.AIConfig) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -508,8 +516,20 @@ func (a *App) TestAIConnection(cfg *config.AIConfig) error {
 	if cfg.BaseURL == "" {
 		return fmt.Errorf("base URL is required")
 	}
+	if cfg.APIKey == "" {
+		return fmt.Errorf("API key is required")
+	}
 	if cfg.Model == "" {
 		return fmt.Errorf("model is required")
+	}
+
+	// Propagate config to engine so the provider picks up the new API key
+	// before testing.
+	if a.engine != nil {
+		a.engine.UpdateAIConfig(cfg)
+		if err := a.engine.TestAIConnection(context.Background()); err != nil {
+			return fmt.Errorf("API probe failed: %w", err)
+		}
 	}
 	return nil
 }
@@ -745,6 +765,133 @@ func (a *App) ClearLogs() error {
 		return db.ClearLogs(a.db)
 	}
 	return nil
+}
+
+// =========================================================================
+// Multi-Agent Decision Ledger (Agents / Weights / Ledger pages)
+// =========================================================================
+
+// AgentStatusInfo aggregates one voting agent's dashboard card data.
+type AgentStatusInfo struct {
+	Agent         string              `json:"agent"`
+	LastVote      *db.AgentVoteRecord `json:"last_vote"`
+	TotalVotes    int                 `json:"total_votes"`
+	VetoCount     int                 `json:"veto_count"`
+	CurrentWeight float64             `json:"current_weight"`
+	CurrentSharpe float64             `json:"current_sharpe"`
+}
+
+// GetDecisionCycles returns paginated decision cycles, newest first.
+func (a *App) GetDecisionCycles(page int, limit int) []db.DecisionCycle {
+	if a.db == nil {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	cycles, err := db.QueryDecisionCycles(a.db, limit, page*limit)
+	if err != nil {
+		a.addLog("ERROR", fmt.Sprintf("Failed to fetch decision cycles: %v", err))
+		return nil
+	}
+	return cycles
+}
+
+// GetAgentVotesForCycle returns all agent votes for one decision cycle.
+func (a *App) GetAgentVotesForCycle(cycleID string) []db.AgentVoteRecord {
+	if a.db == nil || cycleID == "" {
+		return nil
+	}
+	votes, err := db.GetAgentVotesForCycle(a.db, cycleID)
+	if err != nil {
+		a.addLog("ERROR", fmt.Sprintf("Failed to fetch votes for cycle %s: %v", cycleID, err))
+		return nil
+	}
+	return votes
+}
+
+// GetLatestCycleVotes returns the votes of the most recent decision cycle,
+// used by the Agents page "current round" table.
+func (a *App) GetLatestCycleVotes() []db.AgentVoteRecord {
+	if a.db == nil {
+		return nil
+	}
+	cycles, err := db.QueryDecisionCycles(a.db, 1, 0)
+	if err != nil || len(cycles) == 0 {
+		return nil
+	}
+	return a.GetAgentVotesForCycle(cycles[0].CycleID)
+}
+
+// GetVetoedCycles returns decision cycles that were vetoed, newest first.
+func (a *App) GetVetoedCycles(limit int) []db.DecisionCycle {
+	if a.db == nil {
+		return nil
+	}
+	cycles, err := db.GetVetoedCycles(a.db, limit)
+	if err != nil {
+		a.addLog("ERROR", fmt.Sprintf("Failed to fetch vetoed cycles: %v", err))
+		return nil
+	}
+	return cycles
+}
+
+// GetWeightHistory returns all weekly Sharpe/weight snapshots, newest week first.
+func (a *App) GetWeightHistory() []db.WeightSnapshot {
+	if a.db == nil {
+		return nil
+	}
+	history, err := db.GetAllWeightsHistory(a.db)
+	if err != nil {
+		a.addLog("ERROR", fmt.Sprintf("Failed to fetch weight history: %v", err))
+		return nil
+	}
+	return history
+}
+
+// GetAgentStatuses returns per-agent aggregates (last vote, totals, current
+// weight and Sharpe) for the Agents page status cards. Always returns all
+// five voting agents; agents without data yet get zero values and the
+// cold-start equal weight.
+func (a *App) GetAgentStatuses() []AgentStatusInfo {
+	if a.db == nil {
+		return nil
+	}
+
+	statsByAgent := make(map[string]db.AgentVoteStats)
+	if stats, err := db.GetAgentVoteStats(a.db); err == nil {
+		for _, s := range stats {
+			statsByAgent[s.Agent] = s
+		}
+	}
+
+	// Latest weights; equal weights on cold start (plan §6).
+	weightByAgent := make(map[string]db.WeightSnapshot)
+	if weights, err := db.GetLatestWeights(a.db); err == nil {
+		for _, w := range weights {
+			weightByAgent[w.Agent] = w
+		}
+	}
+
+	result := make([]AgentStatusInfo, 0, len(db.VotingAgents))
+	for _, agent := range db.VotingAgents {
+		info := AgentStatusInfo{
+			Agent:         agent,
+			TotalVotes:    statsByAgent[agent].TotalVotes,
+			VetoCount:     statsByAgent[agent].VetoCount,
+			CurrentWeight: 1.0 / float64(len(db.VotingAgents)),
+		}
+		if w, ok := weightByAgent[agent]; ok {
+			info.CurrentWeight = w.Weight
+			info.CurrentSharpe = w.SharpeRatio
+		}
+		if votes, err := db.GetRecentVotesByAgent(a.db, agent, 1); err == nil && len(votes) > 0 {
+			v := votes[0]
+			info.LastVote = &v
+		}
+		result = append(result, info)
+	}
+	return result
 }
 
 // =========================================================================

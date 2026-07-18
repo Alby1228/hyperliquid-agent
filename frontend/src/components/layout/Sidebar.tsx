@@ -3,10 +3,13 @@ import { NavLink } from 'react-router-dom';
 const navItems = [
   { to: '/', label: '仪表盘', icon: '📊' },
   { to: '/scanner', label: '扫描器', icon: '🔍' },
-  { to: '/ai', label: 'AI 配置', icon: '🤖' },
+  { to: '/agents', label: 'Agent 投票', icon: '🤖' },
+  { to: '/weights', label: '权重分析', icon: '📈' },
+  { to: '/ledger', label: '决策台账', icon: '📋' },
+  { to: '/ai', label: 'AI 配置', icon: '⚡' },
   { to: '/strategy', label: '策略配置', icon: '⚙️' },
   { to: '/risk', label: '风控配置', icon: '🛡️' },
-  { to: '/orders', label: '订单管理', icon: '📋' },
+  { to: '/orders', label: '订单管理', icon: '💱' },
   { to: '/logs', label: '系统日志', icon: '📜' },
   { to: '/wallet', label: '钱包', icon: '👛' },
 ];

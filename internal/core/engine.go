@@ -8,13 +8,16 @@ import (
 	"sync"
 	"time"
 
+	"hyperliquid-agent/internal/agents"
 	"hyperliquid-agent/internal/ai"
 	"hyperliquid-agent/internal/config"
+	"hyperliquid-agent/internal/datafeeds"
+	"hyperliquid-agent/internal/db"
 	"hyperliquid-agent/internal/scanner"
 )
 
 // Engine is the main orchestrator that runs the tick loop:
-// market data -> scanner -> AI -> risk -> execution -> monitoring.
+// market data -> scanner -> multi-agent voting -> chief decision -> risk -> execution -> ledger.
 type Engine struct {
 	marketData     *MarketDataService
 	account        *AccountService
@@ -24,7 +27,9 @@ type Engine struct {
 	aiProvider     ai.Provider
 	promptBuilder  *ai.PromptBuilder
 	decisionParser *ai.DecisionParser
-	db             *sql.DB
+	orchestrator   *agents.Orchestrator // multi-agent pipeline (v3.1)
+	dataFeeds      *datafeeds.Service   // external data feeds (F&G, CryptoPanic, DeFiLlama)
+	database       *sql.DB
 
 	cfg struct {
 		scanner *config.ScannerConfig
@@ -32,17 +37,18 @@ type Engine struct {
 		ai      *config.AIConfig
 	}
 
-	state       config.EngineState
-	stopCh      chan struct{}
-	pauseCh     chan struct{}
-	tickCount   int64
-	successTick int64
-	failTick    int64
-	lastError   string
-	startTime   time.Time
-	status      *config.AgentStatus
-	statusMu    sync.RWMutex
-	manualMode  bool
+	state           config.EngineState
+	stopCh          chan struct{}
+	pauseCh         chan struct{}
+	tickCount       int64
+	successTick     int64
+	failTick        int64
+	lastError       string
+	startTime       time.Time
+	lastDecisionRun time.Time // last multi-agent decision round (throttled by DecisionIntervalMinutes)
+	status          *config.AgentStatus
+	statusMu        sync.RWMutex
+	manualMode      bool
 }
 
 // NewEngine creates a new Engine with all dependencies.
@@ -55,7 +61,9 @@ func NewEngine(
 	aiProvider ai.Provider,
 	promptBuilder *ai.PromptBuilder,
 	decisionParser *ai.DecisionParser,
-	db *sql.DB,
+	orchestrator *agents.Orchestrator,
+	dataFeeds *datafeeds.Service,
+	database *sql.DB,
 	scannerCfg *config.ScannerConfig,
 	riskCfg *config.RiskConfig,
 	aiCfg *config.AIConfig,
@@ -69,7 +77,9 @@ func NewEngine(
 		aiProvider:     aiProvider,
 		promptBuilder:  promptBuilder,
 		decisionParser: decisionParser,
-		db:             db,
+		orchestrator:   orchestrator,
+		dataFeeds:      dataFeeds,
+		database:       database,
 		stopCh:         make(chan struct{}),
 		pauseCh:        make(chan struct{}),
 		state:          config.EngineStateStopped,
@@ -303,44 +313,24 @@ func (e *Engine) runTick(ctx context.Context) {
 
 	log.Printf("[engine] scanner found %d candidates", len(candidates))
 
-	// Step 4: Build AI prompt.
-	aiAccountState := convertToAIAccountState(accountState)
-	chatReq := e.promptBuilder.Build(candidates, aiAccountState, e.cfg.risk)
-
-	// Step 5: Call AI.
-	response, err := e.aiProvider.Chat(ctx, chatReq)
-	if err != nil {
-		errMsg := fmt.Sprintf("AI call failed: %v", err)
-		log.Printf("[engine] %s", errMsg)
-		e.recordTickFailure(errMsg)
-		return
+	// Subscribe to candle WebSocket streams for top candidates so the
+	// TechAgent has recent OHLCV data for indicator calculation.
+	candidateSymbols := make([]string, len(candidates))
+	for i, c := range candidates {
+		candidateSymbols[i] = c.Coin
 	}
+	e.marketData.WatchCoinCandles(candidateSymbols)
 
-	// Step 6: Parse decisions.
-	decisions, err := e.decisionParser.Parse(response)
-	if err != nil {
-		errMsg := fmt.Sprintf("failed to parse AI response: %v", err)
-		log.Printf("[engine] %s", errMsg)
-		e.recordTickFailure(errMsg)
-		return
+	// Step 4-6 (v3.1): Multi-agent voting pipeline, throttled to the decision
+	// interval (plan §5: decisions run every 15m–1h). The fast scan tick keeps
+	// scanner results, SL/TP checks and order sync below responsive.
+	interval := time.Duration(e.cfg.scanner.DecisionIntervalMinutes) * time.Minute
+	if interval <= 0 {
+		interval = time.Hour
 	}
-
-	log.Printf("[engine] AI returned %d decisions", len(decisions))
-
-	// Step 7-8: Execute each decision through risk manager and order manager.
-	// In manual mode, skip auto-execution.
-	e.statusMu.RLock()
-	manual := e.manualMode
-	e.statusMu.RUnlock()
-
-	if manual {
-		log.Printf("[engine] manual mode: %d decisions require user approval", len(decisions))
-	} else {
-		for _, d := range decisions {
-			if err := e.orderMgr.ExecuteDecision(ctx, &d); err != nil {
-				log.Printf("[engine] decision failed for %s (action=%s): %v", d.Coin, d.Action, err)
-			}
-		}
+	if e.lastDecisionRun.IsZero() || time.Since(e.lastDecisionRun) >= interval {
+		e.runDecisionRound(ctx, snapshot, accountState, candidates, interval)
+		e.lastDecisionRun = time.Now()
 	}
 
 	// Step 9: Check stop-loss / take-profit for existing positions.
@@ -351,12 +341,145 @@ func (e *Engine) runTick(ctx context.Context) {
 		log.Printf("[engine] order sync error: %v", err)
 	}
 
-	// Update status for frontend.
+	// Update status for frontend (include latest agent votes).
 	e.updateStatus(accountState, candidates)
 
 	e.recordTickSuccess()
 
 	log.Printf("[engine] tick #%d completed in %v", e.tickCount, time.Since(tickStart))
+}
+
+// runDecisionRound runs the multi-agent pipeline for all candidate symbols
+// plus currently held coins. Called from runTick at the decision interval.
+// For each symbol: 5 voting agents (parallel) -> veto gate -> majority check
+// -> chief decision -> boundary clamp -> execution, with a ledger record on
+// every path.
+func (e *Engine) runDecisionRound(ctx context.Context, snapshot *config.MarketSnapshot, accountState *AccountState, candidates []config.ScannedCoin, interval time.Duration) {
+	trigger := fmt.Sprintf("interval_%dm", int(interval.Minutes()))
+
+	symbols := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		symbols = append(symbols, c.Coin)
+	}
+	// Include currently held coins for exit decisions.
+	for _, pos := range accountState.Positions {
+		found := false
+		for _, s := range symbols {
+			if s == pos.Coin {
+				found = true
+				break
+			}
+		}
+		if !found {
+			symbols = append(symbols, pos.Coin)
+		}
+	}
+
+	// Load current weekly weights (or use defaults).
+	weights, weightSnapshots := e.loadWeights()
+
+	// Build a sharpe-values map for the chief's prompt (plan §6).
+	sharpeValues := make(map[string]float64, len(weightSnapshots))
+	for _, ws := range weightSnapshots {
+		sharpeValues[ws.Agent] = ws.SharpeRatio
+	}
+
+	e.statusMu.RLock()
+	manual := e.manualMode
+	e.statusMu.RUnlock()
+
+	for _, symbol := range symbols {
+		cycleID := fmt.Sprintf("%s-%s", time.Now().UTC().Format("2006-01-02T15:04Z"), symbol)
+
+		// Build AgentInput for this symbol.
+		input := e.buildAgentInput(symbol, snapshot, accountState)
+
+		log.Printf("[engine] running multi-agent pipeline for %s", symbol)
+
+		// Run vote phase (5 agents in parallel).
+		voteResult := e.orchestrator.RunVotePhase(ctx, input)
+		voteResult.Weights = weights
+
+		// Calculate weighted score.
+		voteResult.WeightedScore = agents.CalculateWeightedScore(voteResult.Votes, weights)
+
+		log.Printf("[engine] %s: vetoed=%v consensus=%v dir=%s score=%.3f abstentions=%d",
+			symbol, voteResult.Vetoed, voteResult.ConsensusMet,
+			voteResult.ConsensusDirection, voteResult.WeightedScore,
+			voteResult.AbstentionCount)
+
+		// Data anomaly gate: >=3 agents timed out/errored → mark & hold
+		// (plan §5: "≥3 个 Agent 弃权 → 本轮 HOLD 并在台账标记数据/模型异常").
+		if voteResult.AbstentionCount >= 3 {
+			log.Printf("[engine] %s DATA ANOMALY: %d agents unresponsive — holding",
+				symbol, voteResult.AbstentionCount)
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, nil, "data_anomaly", "")
+			continue
+		}
+
+		// Veto gate: any veto = skip this symbol entirely.
+		if voteResult.Vetoed {
+			log.Printf("[engine] %s VETOED by: %v — skipping", symbol, voteResult.VetoBy)
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, nil, "vetoed", "")
+			continue
+		}
+
+		// Majority check: need >=3 votes in same direction.
+		if !voteResult.ConsensusMet {
+			log.Printf("[engine] %s NO CONSENSUS — holding", symbol)
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, nil, "no_consensus", "")
+			continue
+		}
+
+		// Chief decision (LLM final say) — includes last week's Sharpe values
+		// per plan §6: "连同各家上周夏普原值一起写进首席决策 Agent 的 prompt".
+		chiefDecision, err := e.orchestrator.Chief.Decide(ctx, voteResult.Votes, weights, sharpeValues, symbol, input)
+		if err != nil {
+			log.Printf("[engine] %s chief decision error: %v — holding", symbol, err)
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, nil, "chief_error", "")
+			continue
+		}
+
+		log.Printf("[engine] %s chief decision: %s size_frac=%.2f rationale=%s",
+			symbol, chiefDecision.Action, chiefDecision.SizeFraction, chiefDecision.Rationale)
+
+		// Convert ChiefDecision to TradeDecision for execution.
+		if chiefDecision.Action == "hold" || chiefDecision.Action == "" {
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, chiefDecision, "hold", "")
+			continue
+		}
+
+		// Plan rule #1: the chief may only OPEN in the consensus direction.
+		// If it insists on the opposite side, abandon this round (no order).
+		if (chiefDecision.Action == "open_long" && voteResult.ConsensusDirection == "short") ||
+			(chiefDecision.Action == "open_short" && voteResult.ConsensusDirection == "long") {
+			log.Printf("[engine] %s chief chose %s against consensus %s — abandoning round",
+				symbol, chiefDecision.Action, voteResult.ConsensusDirection)
+			e.writeLedger(cycleID, symbol, trigger, voteResult, weights, chiefDecision, "chief_opposed_consensus",
+				`{"status":"rejected","reason":"chief direction opposes majority consensus"}`)
+			continue
+		}
+
+		// Build TradeDecision for the existing order manager.
+		tradeDecision := e.chiefToTradeDecision(chiefDecision, symbol, input)
+
+		// Execute (or skip in manual mode).
+		var orderResult string
+		if manual {
+			log.Printf("[engine] manual mode: decision for %s requires user approval", symbol)
+			orderResult = "manual_mode_pending"
+		} else {
+			if err := e.orderMgr.ExecuteDecision(ctx, tradeDecision); err != nil {
+				log.Printf("[engine] %s execution failed: %v", symbol, err)
+				orderResult = fmt.Sprintf(`{"error":"%s"}`, err.Error())
+			} else {
+				orderResult = fmt.Sprintf(`{"status":"executed","action":"%s","size_frac":%.3f}`,
+					chiefDecision.Action, chiefDecision.SizeFraction)
+			}
+		}
+
+		e.writeLedger(cycleID, symbol, trigger, voteResult, weights, chiefDecision, "executed", orderResult)
+	}
 }
 
 // recordTickSuccess increments the successful tick counter.
@@ -469,7 +592,16 @@ func (e *Engine) UpdateRiskConfig(cfg *config.RiskConfig) {
 // UpdateAIConfig updates the AI configuration at runtime.
 func (e *Engine) UpdateAIConfig(cfg *config.AIConfig) {
 	e.cfg.ai = cfg
-	log.Printf("[engine] AI config updated")
+	e.aiProvider.UpdateConfig(cfg)
+	e.orchestrator.UpdateModels(cfg)
+	log.Printf("[engine] AI config updated (model=%s, light=%s)", cfg.Model, cfg.LightModel)
+}
+
+// TestAIConnection probes the AI provider with a minimal request and returns
+// any error. Config changes must be saved before testing (UpdateAIConfig
+// propagates to the provider).
+func (e *Engine) TestAIConnection(ctx context.Context) error {
+	return e.aiProvider.TestConnection(ctx)
 }
 
 // GetTickCount returns the current tick count.
@@ -477,7 +609,244 @@ func (e *Engine) GetTickCount() int64 {
 	return e.tickCount
 }
 
+// hoursSince computes hours elapsed since a Unix timestamp.
+func hoursSince(ts int64) float64 {
+	if ts <= 0 {
+		return 0
+	}
+	return float64(time.Now().Unix()-ts) / 3600.0
+}
+
+// GetOrchestrator returns the multi-agent orchestrator.
+func (e *Engine) GetOrchestrator() *agents.Orchestrator {
+	return e.orchestrator
+}
+
+// buildAgentInput constructs an AgentInput from market snapshot and account state
+// for a given symbol.
+func (e *Engine) buildAgentInput(symbol string, snapshot *config.MarketSnapshot, accountState *AccountState) *agents.AgentInput {
+	coin, ok := snapshot.Coins[symbol]
+	if !ok {
+		return &agents.AgentInput{Symbol: symbol}
+	}
+
+	price := coin.MidPrice
+	if price <= 0 {
+		price = coin.MarkPrice
+	}
+
+	// Account context.
+	input := &agents.AgentInput{
+		Symbol:             symbol,
+		CurrentPrice:       price,
+		Change24h:          coin.Change24h,
+		Volume24h:          coin.Volume24h,
+		OpenInterest:       coin.OpenInterest,
+		FundingRate:        coin.FundingRate,
+		High24h:            coin.High24h,
+		Low24h:             coin.Low24h,
+		MarkPrice:          coin.MarkPrice,
+		CandleData:         e.marketData.GetCandles(symbol),
+		Balance:            accountState.Balance,
+		AvailableMargin:    accountState.AvailableMargin,
+		TodayPnL:           accountState.TodayPnl,
+		TotalPositions:     len(accountState.Positions),
+		MaxLeverage:        e.cfg.risk.MaxLeverage,
+		MaxPositionPct:     e.cfg.risk.MaxPositionPct / 100, // config stores percent; agents expect fraction 0–1
+		MaxConcurrentPos:   e.cfg.risk.MaxConcurrentPositions,
+		DailyDrawdownPct:   e.cfg.risk.DailyDrawdownLimitPct,
+		HoursSinceListed:   hoursSince(coin.LastListingTime),
+	}
+
+	// Check if we already hold this coin.
+	for _, pos := range accountState.Positions {
+		if pos.Coin == symbol {
+			input.HasPosition = true
+			input.PositionCoin = pos.Coin
+			input.PositionDir = pos.Direction
+			input.PositionSize = pos.Size
+			input.PositionPnL = pos.PnL
+			break
+		}
+	}
+
+	// Populate external data from feeds.
+	if e.dataFeeds != nil {
+		if fg := e.dataFeeds.GetFearGreed(); fg != nil {
+			input.FearGreedIndex = fg.Value
+			input.FearGreedLabel = fg.Label
+		}
+		if news := e.dataFeeds.GetNews(); news != nil {
+			// Convert datafeeds.NewsHeadline → agents.NewsHeadline.
+			agentNews := make([]agents.NewsHeadline, len(news))
+			for i, n := range news {
+				agentNews[i] = agents.NewsHeadline{
+					Title:       n.Title,
+					Source:      n.Source,
+					PublishedAt: n.PublishedAt,
+				}
+			}
+			input.CryptoPanicNews = agentNews
+		}
+		if dl := e.dataFeeds.GetDeFiLlama(); dl != nil {
+			input.DefiLlamaTVL = dl.TVL
+			input.DefiLlamaTVLChange24h = dl.TVLChange24h
+			input.DefiLlamaStableFlow = dl.StablecoinFlow
+		}
+	}
+
+	return input
+}
+
+// loadWeights returns the current weekly weights (or default equal weights) and
+// the full weight snapshots (for Sharpe display in the chief prompt, per plan §6).
+func (e *Engine) loadWeights() (agents.AgentWeights, []db.WeightSnapshot) {
+	weights, err := db.GetLatestWeights(e.database)
+	if err != nil || len(weights) == 0 {
+		// Cold start: equal weights, no snapshots.
+		return agents.AgentWeights{
+			"tech": 0.20, "derivatives": 0.20, "sentiment": 0.20,
+			"onchain": 0.20, "risk": 0.20,
+		}, nil
+	}
+
+	w := make(agents.AgentWeights)
+	for _, ws := range weights {
+		w[ws.Agent] = ws.Weight
+	}
+	return w, weights
+}
+
+// writeLedger persists the decision cycle and all agent votes to SQLite.
+func (e *Engine) writeLedger(cycleID, symbol, trigger string, vr *agents.VoteResult, weights agents.AgentWeights, chief *agents.ChiefDecision, outcome, orderResult string) {
+	now := time.Now().Unix()
+
+	// Backfill the previous cycle's exit prices FIRST, before inserting the
+	// current cycle — UpdatePreviousCycleExitPrices targets the most recent
+	// cycle for the symbol, which must still be the previous one at this point.
+	currentPrice := 0.0
+	snapshot := e.marketData.GetSnapshot()
+	if snapshot != nil {
+		if coin, ok := snapshot.Coins[symbol]; ok {
+			currentPrice = coin.MidPrice
+		}
+	}
+	if currentPrice > 0 {
+		if err := db.UpdatePreviousCycleExitPrices(e.database, symbol, currentPrice); err != nil {
+			log.Printf("[engine] failed to backfill exit prices: %v", err)
+		}
+	}
+
+	consensusDir := ""
+	if vr.ConsensusMet {
+		consensusDir = vr.ConsensusDirection
+	}
+
+	chiefAction := ""
+	chiefSizeFrac := 0.0
+	chiefRationale := ""
+	if chief != nil {
+		chiefAction = chief.Action
+		chiefSizeFrac = chief.SizeFraction
+		chiefRationale = chief.Rationale
+	}
+
+	cycle := &db.DecisionCycle{
+		CycleID:            cycleID,
+		Symbol:             symbol,
+		Timestamp:          now,
+		Trigger:            trigger,
+		ConsensusMet:       vr.ConsensusMet,
+		ConsensusDirection: consensusDir,
+		Vetoed:             vr.Vetoed,
+		WeightedScore:      vr.WeightedScore,
+		ChiefAction:        chiefAction,
+		ChiefSizeFraction:  chiefSizeFrac,
+		ChiefRationale:     chiefRationale,
+		OrderResult:        orderResult,
+		CreatedAt:          now,
+	}
+
+	if err := db.InsertDecisionCycle(e.database, cycle); err != nil {
+		log.Printf("[engine] failed to write decision cycle: %v", err)
+		return
+	}
+
+	// Write all agent votes in a single transaction.
+	records := make([]db.AgentVoteRecord, 0, len(vr.Votes))
+	for _, v := range vr.Votes {
+		records = append(records, db.AgentVoteRecord{
+			CycleID:      cycleID,
+			Agent:        v.Agent,
+			Direction:    v.Direction,
+			Confidence:   v.Confidence,
+			SizeFraction: v.SizeFraction,
+			Veto:         v.Veto,
+			VetoReason:   v.VetoReason,
+			Rationale:    v.Rationale,
+			EntryPrice:   v.EntryPrice,
+			CreatedAt:    now,
+		})
+	}
+	if err := db.InsertAgentVotes(e.database, records); err != nil {
+		log.Printf("[engine] failed to write agent votes: %v", err)
+	}
+}
+
+// chiefToTradeDecision converts a ChiefDecision to the existing config.TradeDecision format
+// for execution through the existing OrderManager.
+func (e *Engine) chiefToTradeDecision(chief *agents.ChiefDecision, symbol string, input *agents.AgentInput) *config.TradeDecision {
+	action := chief.Action // "open_long" | "open_short" | "close" | "hold"
+
+	entryPrice := chief.EntryPrice
+	if entryPrice <= 0 {
+		entryPrice = input.CurrentPrice
+	}
+
+	// Position sizing per plan §8:
+	//   notional (USD) = size_fraction × equity × max_position_pct × max_leverage
+	// MaxPositionPct is stored in percent (e.g. 30.0), hence /100.
+	// The exchange order size is in COIN units, so convert via entry price.
+	notionalUSD := chief.SizeFraction * input.Balance * (e.cfg.risk.MaxPositionPct / 100) * float64(e.cfg.risk.MaxLeverage)
+	size := 0.0
+	if entryPrice > 0 {
+		size = notionalUSD / entryPrice
+	}
+
+	stopLoss := chief.StopLoss
+	takeProfit := chief.TakeProfit
+
+	// Auto-calculate SL/TP if not set by chief.
+	if stopLoss == 0 && entryPrice > 0 {
+		if action == "open_long" {
+			stopLoss = entryPrice * (1 - e.cfg.risk.StopLossPct/100)
+		} else if action == "open_short" {
+			stopLoss = entryPrice * (1 + e.cfg.risk.StopLossPct/100)
+		}
+	}
+	if takeProfit == 0 && entryPrice > 0 {
+		if action == "open_long" {
+			takeProfit = entryPrice * (1 + e.cfg.risk.TakeProfitPct/100)
+		} else if action == "open_short" {
+			takeProfit = entryPrice * (1 - e.cfg.risk.TakeProfitPct/100)
+		}
+	}
+
+	return &config.TradeDecision{
+		Action:     action,
+		Coin:       symbol,
+		Size:       size,
+		Leverage:   e.cfg.risk.DefaultLeverage,
+		EntryPrice: entryPrice,
+		StopLoss:   stopLoss,
+		TakeProfit: takeProfit,
+		Confidence: chief.Confidence * 100,
+		Reasoning:  chief.Rationale,
+	}
+}
+
 // convertToAIAccountState converts core.AccountState to ai.AccountState for prompt building.
+// DEPRECATED: kept for backward compatibility with legacy single-AI path.
 func convertToAIAccountState(state *AccountState) *ai.AccountState {
 	positions := make([]ai.AccountPosition, len(state.Positions))
 	for i, p := range state.Positions {

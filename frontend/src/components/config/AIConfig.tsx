@@ -8,6 +8,7 @@ const defaultCfg: AIConfigType = {
   base_url: 'https://api.openai.com/v1',
   api_key: '',
   model: 'gpt-4o',
+  light_model: 'gpt-4o-mini',
   system_prompt: '',
   temperature: 0.3,
   max_tokens: 2000,
@@ -118,12 +119,24 @@ export default function AIConfigPage() {
         </FormField>
 
         {/* Model */}
-        <FormField label="模型">
+        <FormField label="模型（主力：首席/技术/衍生品）">
           <input
             type="text"
             value={cfg.model}
             onChange={(e) => update('model', e.target.value)}
             placeholder="gpt-4o"
+            className="w-full px-3 py-2 rounded-lg text-sm border border-white/10 text-white placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            style={{ backgroundColor: '#0a0c14' }}
+          />
+        </FormField>
+
+        {/* Light Model */}
+        <FormField label="轻量模型（情绪/链上 Agent 可选便宜模型）">
+          <input
+            type="text"
+            value={cfg.light_model}
+            onChange={(e) => update('light_model', e.target.value)}
+            placeholder="gpt-4o-mini（留空则复用主力模型）"
             className="w-full px-3 py-2 rounded-lg text-sm border border-white/10 text-white placeholder-gray-600 focus:outline-none focus:ring-1 focus:ring-indigo-500"
             style={{ backgroundColor: '#0a0c14' }}
           />

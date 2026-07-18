@@ -8,6 +8,9 @@ import RiskConfigPage from './components/config/RiskConfig';
 import OrdersPage from './components/orders/Orders';
 import LogsPage from './components/logs/Logs';
 import Wallet from './components/wallet/Wallet';
+import AgentsPage from './components/agents/Agents';
+import WeightsPage from './components/weights/Weights';
+import LedgerPage from './components/ledger/Ledger';
 
 export default function App() {
   return (
@@ -16,6 +19,9 @@ export default function App() {
         <Route element={<Layout />}>
           <Route path="/" element={<Dashboard />} />
           <Route path="/scanner" element={<ScannerPage />} />
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/weights" element={<WeightsPage />} />
+          <Route path="/ledger" element={<LedgerPage />} />
           <Route path="/ai" element={<AIConfigPage />} />
           <Route path="/strategy" element={<StrategyConfigPage />} />
           <Route path="/risk" element={<RiskConfigPage />} />

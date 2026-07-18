@@ -38,6 +38,8 @@ type ChatResponse struct {
 // Provider is the interface for AI/LLM chat completions.
 type Provider interface {
 	Chat(ctx context.Context, req *ChatRequest) (*ChatResponse, error)
+	TestConnection(ctx context.Context) error
+	UpdateConfig(cfg *config.AIConfig)
 }
 
 // OpenAIProvider implements Provider using OpenAI-compatible HTTP API.
