@@ -1,17 +1,20 @@
 # Hyperliquid Trading Agent
 
-基于 AI 的 Hyperliquid 交易所自动交易智能体桌面应用。
+基于 AI 多智能体（Multi-Agent）的 Hyperliquid 交易所自动交易桌面应用。
 
-由 [Wails3](https://v3.wails.io/) 构建：Go 后端 + React 前端，打包为单个原生桌面程序。
+由 [Wails3](https://v3.wails.io/) 构建：Go 后端 + React 前端，打包为单个原生桌面程序。同时支持 **Server 模式**（无 GUI，HTTP API）和 **Docker 部署**。
 
 ## 功能特性
 
+- **多智能体决策管线（Multi-Agent Pipeline）**：5 个投票智能体（技术面 / 衍生品 / 情绪 / 链上 / 风控）+ 1 个首席决策智能体，并行投票 → 否决/共识门控 → 首席裁决
 - **市场扫描器（Scanner）**：按多因子加权评分（新上币、波动率、成交量激增、资金费率极值、市值）筛选候选币种
-- **AI 决策**：将市场快照喂给 OpenAI 兼容接口（可自定义 BaseURL / 模型），解析 JSON 格式的开仓 / 平仓 / 观望决策
-- **风控管理（Risk Manager）**：仓位大小、最大杠杆、并发仓位数、日 / 周回撤熔断、冷却时间、每日最大交易次数等
+- **外部数据源（Data Feeds）**：自动拉取 Fear & Greed 指数、CryptoPanic 新闻、DeFiLlama TVL / 稳定币数据，注入智能体上下文
+- **AI 决策**：支持 OpenAI 兼容接口（可自定义 BaseURL / 模型），主模型（技术/衍生品/首席）与轻量模型（情绪/链上）可分别配置
+- **风控管理（Risk Manager）**：仓位大小、最大杠杆、并发仓位数、日 / 周回撤熔断、冷却时间、每日最大交易次数
 - **订单管理**：市价 / 限价下单、止损止盈、平仓、撤单
 - **钱包连接**：支持 MetaMask 及 WalletConnect v2（Reown AppKit），通过 EIP-712 签名桥接 Hyperliquid 下单
-- **本地持久化**：配置、交易记录、日志均存储在本地 SQLite（`agent.db`），无需外部数据库
+- **交易账本（Ledger）**：自动记录每笔交易决策的完整链路（各智能体投票结果、否决原因、首席裁决、执行结果）
+- **本地持久化**：配置、交易记录、钱包会话、日志均存储在本地 SQLite（`agent.db`），无需外部数据库
 - **网络切换**：默认 `testnet`（测试网），可切换主网
 
 ## 技术栈
@@ -21,23 +24,42 @@
 | 桌面框架 | Wails v3 (alpha) |
 | 后端 | Go 1.25+，`go-hyperliquid`、`go-ethereum`、`modernc.org/sqlite`（纯 Go，无需 CGO） |
 | 前端 | React 18 + TypeScript + Vite + Tailwind CSS 4 |
+| 状态管理 | Zustand |
+| 图表 | lightweight-charts + Recharts |
 | 钱包 | Reown AppKit + wagmi + viem |
-| 图表 | lightweight-charts |
 
 ## 项目结构
 
 ```
-├── main.go                 # 入口：装配数据库、服务、引擎、Wails 应用
+├── main.go                 # 入口：装配数据库、服务、智能体、引擎、Wails 应用
 ├── internal/
+│   ├── agents/             # 多智能体：tech/derivatives/sentiment/onchain/risk/chief + Orchestrator
 │   ├── ai/                 # AI Provider、Prompt 构建、决策解析
 │   ├── app/                # Wails 服务层（Go ↔ 前端桥接）
 │   ├── config/             # 配置类型与默认值
 │   ├── core/               # 交易引擎、行情、账户、风控、订单管理
+│   ├── datafeeds/          # 外部数据源：Fear & Greed / CryptoPanic / DeFiLlama
 │   ├── db/                 # SQLite 迁移、配置 / 交易 / 日志读写
 │   ├── exchange/           # Hyperliquid 客户端（REST + WebSocket）
 │   ├── scanner/            # 多因子市场扫描器
 │   └── wallet/             # 钱包会话管理、EIP-712 签名器
-├── frontend/               # React 前端（dashboard / scanner / orders / config / logs / wallet）
+├── frontend/               # React 前端
+│   └── src/
+│       ├── components/
+│       │   ├── dashboard/  # 仪表盘（引擎控制、净值曲线）
+│       │   ├── scanner/    # 扫描器配置与候选列表
+│       │   ├── agents/     # 智能体投票详情（Agent Votes）
+│       │   ├── ledger/     # 交易决策账本（Ledger）
+│       │   ├── weights/    # 智能体权重调整
+│       │   ├── orders/     # 订单管理
+│       │   ├── config/     # AI / 风控 / 策略配置
+│       │   ├── logs/       # 运行日志查看
+│       │   ├── wallet/     # 钱包连接管理
+│       │   └── layout/     # 布局组件（Header / Sidebar）
+│       ├── hooks/          # 自定义 React Hooks
+│       ├── services/       # 前端服务层（WalletConnect 等）
+│       ├── store/          # Zustand 全局状态
+│       └── types/          # TypeScript 类型定义
 ├── build/                  # 各平台打包配置（Windows / macOS / Linux / iOS / Android）
 ├── Taskfile.yml            # Task 任务定义（wails3 内部调用）
 └── agent.db                # 运行时生成的 SQLite 数据库（首次启动自动创建）
@@ -45,72 +67,165 @@
 
 ---
 
-## 在新设备上从零启动
+## 在一台全新机器上从零运行
 
-### 1. 安装依赖环境
+以下适用于**刚装好操作系统、什么都没装**的设备。按顺序执行即可。
 
-| 依赖 | 版本要求 | 安装方式 |
-|---|---|---|
-| **Go** | ≥ 1.25 | https://go.dev/dl/ |
-| **Node.js**（含 npm） | ≥ 20（建议 LTS） | https://nodejs.org/ |
-| **Wails3 CLI** | v3 alpha | 见下方命令 |
-| **Git** | 任意较新版本 | https://git-scm.com/ |
+### 第一步：安装 Git
 
-安装 Wails3 CLI：
+**Windows**：下载安装 [Git for Windows](https://git-scm.com/download/win)
+
+安装时注意：
+- 在 "Adjusting your PATH environment" 步骤，选择 **"Git from the command line and also from 3rd-party software"**（第二个选项）
+- 其余选项保持默认即可
+
+安装完成后，打开 **Git Bash**（后续所有命令都在 Git Bash 中执行）。
+
+**macOS**：
+```bash
+# 方式一：Xcode Command Line Tools 自带
+xcode-select --install
+
+# 方式二：Homebrew
+brew install git
+```
+
+**Linux (Ubuntu/Debian)**：
+```bash
+sudo apt update && sudo apt install git -y
+```
+
+验证安装：
+```bash
+git --version
+# 应输出类似：git version 2.47.0
+```
+
+### 第二步：安装 Go
+
+1. 打开 https://go.dev/dl/ ，下载对应平台的安装包
+
+| 平台 | 推荐安装方式 |
+|---|---|
+| **Windows** | 下载 `.msi` 安装包，双击运行，一路 Next（默认安装到 `C:\Program Files\Go\`） |
+| **macOS** | 下载 `.pkg` 安装包；或用 Homebrew：`brew install go` |
+| **Linux** | 下载 `.tar.gz`，解压到 `/usr/local`（见下方命令） |
+
+**Linux 手动安装**：
+```bash
+# 以 go1.25.3 为例（请替换为最新版本）
+wget https://go.dev/dl/go1.25.3.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf go1.25.3.linux-amd64.tar.gz
+```
+
+2. **配置环境变量**（Windows `.msi` 安装包会自动配置，可跳过）：
+
+在 `~/.bashrc` 或 `~/.zshrc` 末尾添加：
+```bash
+export PATH=$PATH:/usr/local/go/bin:$HOME/go/bin
+```
+
+然后执行 `source ~/.bashrc`（或重新打开终端）。
+
+3. 验证安装：
+```bash
+go version
+# 应输出：go version go1.25.3 ...
+```
+
+### 第三步：安装 Node.js
+
+1. 打开 https://nodejs.org/ ，下载 **LTS 版本**（≥ 20）
+
+| 平台 | 推荐安装方式 |
+|---|---|
+| **Windows** | 下载 `.msi` 安装包，勾选 "Automatically install the necessary tools" |
+| **macOS** | 下载 `.pkg`；或用 Homebrew：`brew install node` |
+| **Linux** | 使用 NodeSource 仓库（见下方命令） |
+
+**Linux (Ubuntu/Debian)**：
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install nodejs -y
+```
+
+2. 验证安装：
+```bash
+node --version   # 应 ≥ v20
+npm --version    # 应 ≥ 10
+```
+
+### 第四步：安装 Wails3 CLI
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@latest
 ```
 
-> 确保 `$GOPATH/bin`（Windows 默认 `%USERPROFILE%\go\bin`）已加入 `PATH`，否则找不到 `wails3` 命令。
+> **Windows 用户**：默认 Go bin 目录为 `%USERPROFILE%\go\bin`。`.msi` 安装包通常已自动将其加入 PATH。如果 `wails3` 命令找不到，手动添加即可：
+> 1. 打开 "编辑系统环境变量" → "环境变量"
+> 2. 在用户变量 `Path` 中添加 `%USERPROFILE%\go\bin`
 
-**各平台额外要求：**
-
-- **Windows**：需要 WebView2 运行时（Windows 11 已内置；Windows 10 缺失时打包器会自动安装）
-- **macOS**：需要 Xcode Command Line Tools（`xcode-select --install`）
-- **Linux**：需要 `webkit2gtk`、`gtk3` 等开发包，参考 [Wails3 Linux 依赖文档](https://v3.wails.io/getting-started/installation/)
-
-检查环境是否就绪：
-
+验证安装：
 ```bash
 wails3 doctor
 ```
 
-### 2. 克隆代码并安装前端依赖
+`wails3 doctor` 会检查所有依赖是否就绪。如果全部显示 ✅，说明环境已配置完成。
+
+**各平台额外依赖**：
+
+| 平台 | 需要 | 说明 |
+|---|---|---|
+| **Windows** | WebView2 运行时 | Windows 11 已内置；Win 10 缺少时 NSIS 打包器会自动下载安装 |
+| **macOS** | Xcode Command Line Tools | `xcode-select --install` |
+| **Linux** | webkit2gtk、gtk3 等 | 详见 [Wails3 Linux 依赖](https://v3.wails.io/getting-started/installation/) |
+
+### 第五步：获取源代码
 
 ```bash
 git clone <你的仓库地址> hyperliquid-agent
 cd hyperliquid-agent
-
-# 安装前端依赖
-cd frontend
-npm install
-cd ..
 ```
 
-Go 依赖无需手动安装，首次构建时会自动 `go mod download`（国内网络可先设置代理：`go env -w GOPROXY=https://goproxy.cn,direct`）。
+### 第六步：安装依赖并构建
 
-### 3. 配置 WalletConnect（可选但推荐）
+```bash
+# 安装前端依赖
+cd frontend && npm install && cd ..
+
+# 整理 Go 依赖（国内网络可先切代理，见下方）
+go mod tidy
+```
+
+> **国内网络加速**（二选一）：
+> ```bash
+> # Go 代理
+> go env -w GOPROXY=https://goproxy.cn,direct
+>
+> # npm 镜像
+> npm config set registry https://registry.npmmirror.com
+> ```
+
+### 第七步：配置 WalletConnect（可选但推荐）
 
 如需通过 WalletConnect 扫码连接钱包（MetaMask 浏览器插件直连则可跳过）：
 
 1. 到 https://cloud.reown.com 注册并创建项目，获取 `projectId`
-2. 创建 `frontend/.env` 文件：
+2. 在 `frontend/` 目录下创建 `.env` 文件：
 
 ```env
 VITE_WALLETCONNECT_PROJECT_ID=你的项目ID
 ```
 
-### 4. 启动
+### 第八步：启动
 
 **开发模式**（前后端热重载）：
-
 ```bash
 wails3 dev
 ```
 
 **生产构建**：
-
 ```bash
 wails3 build
 ```
@@ -118,35 +233,70 @@ wails3 build
 生成的可执行文件在 `bin/` 目录下（Windows 为 `bin/hyperliquid-agent.exe`），双击或命令行运行即可。
 
 **打包为安装包**（NSIS / dmg / AppImage 等）：
-
 ```bash
 wails3 package
 ```
 
-### 5. 首次运行配置
+---
 
-应用首次启动会在**当前工作目录**自动创建 `agent.db` 并写入默认配置（默认连接 **testnet 测试网**）。之后在应用界面里完成：
+## Server 模式（无 GUI）
 
-1. **配置 AI**（Config 页面）：填入 OpenAI 兼容接口的 API Key，可自定义 BaseURL 和模型（默认 `https://api.openai.com/v1` + `gpt-4o`）
-2. **连接钱包**（Wallet 页面）：MetaMask 直连或 WalletConnect 扫码，签名授权后即可交易
-3. **调整风控参数**（Config 页面）：仓位大小、杠杆、止损止盈、回撤熔断等，默认值偏保守
+如果需要在服务器上运行（无桌面环境），可构建 Server 模式，纯 HTTP API 对外提供服务：
+
+```bash
+# 开发服务器（热重载）
+task run:server
+
+# 生产构建
+task build:server
+# 生成 bin/hyperliquid-agent-server
+```
+
+### Docker 部署
+
+```bash
+# 构建 Docker 镜像
+task build:docker
+
+# 运行（映射到 8080 端口）
+task run:docker
+
+# 自定义标签和端口
+task build:docker TAG=myagent:v1.0.0
+task run:docker TAG=myagent:v1.0.0 PORT=9090
+```
+
+---
+
+## 首次运行配置
+
+应用首次启动会在**当前工作目录**自动创建 `agent.db` 并写入默认配置（默认连接 **testnet 测试网**）。在应用界面里完成：
+
+1. **配置 AI**（Config → AI Config）：填入 OpenAI 兼容接口的 API Key，可自定义 BaseURL、主模型和轻量模型（默认 `https://api.openai.com/v1` + `gpt-4o`；轻量模型为空则回退到主模型）
+2. **连接钱包**（Wallet 页面）：MetaMask 直连或 WalletConnect 扫码，EIP-712 签名授权后即可交易
+3. **调整风控参数**（Config → Risk Config）：仓位大小、杠杆、止损止盈、回撤熔断等，默认值偏保守
 4. **调整扫描器**（Scanner 页面）：因子权重、扫描间隔、币种白名单 / 黑名单
-5. 确认无误后在 Dashboard 启动交易引擎
+5. **调整智能体权重**（Weights 页面）：5 个投票智能体各自的决策权重（默认等权重 0.20）
+6. 确认无误后在 **Dashboard** 启动交易引擎
 
 > ⚠️ **务必先在测试网（testnet）验证完整流程后再切换主网。** 本项目涉及真实资金交易，AI 决策存在不确定性，请自行承担风险。
 
 ### 从旧设备迁移数据（可选）
 
-配置、交易记录和钱包会话全部存在 `agent.db` 单文件中。把旧设备可执行文件同目录下的 `agent.db` 拷贝到新设备的运行目录即可无缝迁移（API Key、风控参数等都会保留）。
+配置、交易记录、钱包会话、智能体账本全部存在 `agent.db` 单文件中。把旧设备可执行文件同目录下的 `agent.db` 拷贝到新设备的运行目录即可无缝迁移。
 
 ---
 
 ## 常见问题
 
-- **`wails3: command not found`**：Go bin 目录未加入 PATH，见上文第 1 步
-- **前端报 "WalletConnect 未初始化"**：未设置 `VITE_WALLETCONNECT_PROJECT_ID`，见第 3 步；或直接使用 MetaMask 插件连接
+- **`wails3: command not found`**：Go bin 目录未加入 PATH，见第四步
+- **`go: command not found`**：Go 未安装或 PATH 未配置，见第二步
+- **`npm: command not found`**：Node.js 未安装，见第三步
+- **前端报 "WalletConnect 未初始化"**：未设置 `VITE_WALLETCONNECT_PROJECT_ID`，见第七步
 - **启动后行情为空**：钱包未连接时部分账户查询不可用；另请检查本机能否访问 Hyperliquid API
-- **修改配置不生效**：配置持久化在 `agent.db`，代码里 `internal/config/defaults.go` 的默认值只在首次建库时写入；删除 `agent.db` 可重置全部配置（会丢失交易记录）
+- **修改配置不生效**：配置持久化在 `agent.db`，代码里 `internal/config/defaults.go` 的默认值只在首次建库时写入；删除 `agent.db` 可重置全部配置（会丢失交易记录、账本数据）
+- **智能体投票全部 abstention（弃权）**：检查 AI 连接是否正常（Config 页面可测试连接）；确认 API Key 有效且 BaseURL 可达
+- **国内网络 `go mod tidy` 超时**：设置 `go env -w GOPROXY=https://goproxy.cn,direct`
 
 ## 免责声明
 
