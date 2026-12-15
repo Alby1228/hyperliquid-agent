@@ -1,22 +1,120 @@
 # Hyperliquid Trading Agent
 
+**A multi-agent workspace for exploring and executing Hyperliquid trading workflows.**
+
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) ![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
 
-**Multi-agent trading research and execution for Hyperliquid, in a desktop app.** Bring market context, agent votes, risk controls and order management together in one place.
+**English** | [简体中文](#chinese)
 
-Five specialist agents (technical, derivatives, sentiment, on-chain and risk) vote before a chief agent makes the final decision. A market scanner, external data feeds and a decision ledger help you explore the workflow. The Go + React app also supports a headless server mode.
+Bring market context, specialist votes, risk controls and order management together in a Go + React desktop app. Run it as a native Wails app, or use the headless HTTP server and Docker tasks.
 
-**Start here:** [功能特性](#功能特性) · [技术栈](#技术栈) · [项目结构](#项目结构) · [从零运行](#在一台全新机器上从零运行)
+[Features](#features) · [Quick start](#quick-start) · [First-run setup](#first-run-setup) · [Server and Docker](#server-and-docker) · [Tech stack](#tech-stack) · [中文](#chinese)
 
-**Risk:** Trading is risky and AI decisions can be wrong. This project is not financial advice and does not guarantee returns. Start on testnet, review configuration and risk limits, and protect wallet keys before using real funds.
+**Start on testnet.** Trading involves risk, and AI decisions can be wrong. This project is not financial advice and does not guarantee returns. Review configuration and risk limits, protect wallet keys, and validate the workflow before using real funds.
 
-If this project helps you explore multi-agent trading, a star is appreciated. Issues and pull requests are welcome!
+## How it works
 
-**License:** [Apache License 2.0](LICENSE).
+`Scanner + data feeds → five specialist votes → veto / consensus gate → chief decision → orders and decision ledger`
+
+Technical, derivatives, sentiment, on-chain and risk agents vote in parallel; a chief agent makes the final decision. The ledger records votes, veto reasons, the chief decision and execution results so the workflow can be inspected.
+
+## Features
+
+**Market discovery.** Rank candidates using factors such as new listings, volatility, volume surges, extreme funding rates and market cap.
+
+**Context.** Bring Fear & Greed, CryptoPanic news, and DeFiLlama TVL and stablecoin data into agent context.
+
+**Configurable AI.** Use an OpenAI-compatible API with a custom base URL and models; main and lightweight models can be configured separately.
+
+**Risk controls.** Configure position size, leverage, concurrent positions, daily/weekly drawdown circuit breakers, cooldown and daily trade limits.
+
+**Trading and wallets.** Market and limit orders, stop-loss/take-profit, close and cancel; MetaMask and WalletConnect v2 via Reown AppKit with EIP-712 signing.
+
+**Local state.** Configuration, trades, wallet sessions and logs are stored in SQLite (`agent.db`), without an external database. Testnet is the default; mainnet can be selected.
+
+## Quick start
+
+### Prerequisites
+
+Install [Git](https://git-scm.com/downloads), [Go 1.25+](https://go.dev/dl/) and [Node.js 20+](https://nodejs.org/) with npm. Install the Wails v3 CLI and check platform dependencies:
+
+```sh
+go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+wails3 doctor
+```
+
+Ensure the Go bin directory is on your PATH. Windows needs WebView2; macOS needs Xcode Command Line Tools; Linux needs WebKitGTK and GTK3. See the [Wails documentation](https://v3.wails.io/) for platform requirements.
+
+### Clone and run
+
+```sh
+git clone https://github.com/Alby1228/hyperliquid-agent.git
+cd hyperliquid-agent
+cd frontend && npm install && cd ..
+go mod tidy
+wails3 dev
+```
+
+For a production build, run `wails3 build`; the executable is placed in `bin/`. To create an installer (such as NSIS, dmg or AppImage), run `wails3 package`.
+
+For WalletConnect QR-code connections, create a project at [Reown Cloud](https://cloud.reown.com/) and add `VITE_WALLETCONNECT_PROJECT_ID=your_project_id` to `frontend/.env`. This is optional for a direct MetaMask browser-extension connection.
+
+## First-run setup
+
+On first launch the app creates `agent.db` in the working directory and writes default settings, including the testnet network. In the app:
+
+**AI Config:** enter an OpenAI-compatible API key and configure the base URL, main model and lightweight model as needed.
+
+**Wallet:** connect MetaMask or WalletConnect and authorize signing. Treat wallet access and local data as sensitive.
+
+**Risk Config:** review position size, leverage, stop-loss/take-profit and drawdown limits. Adjust scanner factors, interval and allow/deny lists, and agent decision weights before starting the engine from the Dashboard.
+
+Validate the full flow on testnet first. The SQLite file also holds configuration, trade records, wallet sessions and agent ledgers; protect it and back it up carefully when moving devices.
+
+## Server and Docker
+
+For a headless HTTP API, use the repository's Taskfile (requires the Task CLI):
+
+```sh
+task run:server
+task build:server
+```
+
+The production server binary is built at `bin/hyperliquid-agent-server`. Docker tasks build and run an image; the default run maps port 8080.
+
+```sh
+task build:docker
+task run:docker
+```
+
+To customize the tag and port, use `task build:docker TAG=myagent:v1.0.0` and `task run:docker TAG=myagent:v1.0.0 PORT=9090`.
+
+## Tech stack
+
+**Desktop:** Wails v3 (alpha). **Backend:** Go 1.25+, go-hyperliquid, go-ethereum and modernc.org/sqlite. **Frontend:** React 18, TypeScript, Vite and Tailwind CSS 4. **State and charts:** Zustand, lightweight-charts and Recharts. **Wallet:** Reown AppKit, wagmi and viem.
+
+Explore [`internal/agents/`](internal/agents/) for the agent pipeline, [`frontend/`](frontend/) for the UI, and [`Taskfile.yml`](Taskfile.yml) for build and server tasks.
+
+## Troubleshooting
+
+If `wails3` or `go` is not found, check your PATH and restart the terminal. Run `wails3 doctor` to identify missing platform dependencies. The [Chinese guide](#chinese) below includes platform-by-platform installation steps and more troubleshooting.
+
+## Contributing and license
+
+Issues and pull requests are welcome. If this project helps you explore multi-agent trading, consider giving it a star.
+
+Licensed under the [Apache License 2.0](LICENSE).
 
 ---
 
-基于 AI 多智能体（Multi-Agent）的 Hyperliquid 交易所自动交易桌面应用。
+
+## Chinese
+
+[English](#hyperliquid-trading-agent) | **简体中文**
+
+基于 AI 多智能体的 Hyperliquid 自动交易桌面应用，将市场信息、智能体投票、风控和订单管理整合在一起。
+
+**请先在测试网验证。** 交易有风险，AI 决策可能出错；本项目不构成投资建议，也不保证收益。使用真实资金前请检查配置与风控参数，并妥善保护钱包和本地数据。
 
 由 [Wails3](https://v3.wails.io/) 构建：Go 后端 + React 前端，打包为单个原生桌面程序。同时支持 **Server 模式**（无 GUI，HTTP API）和 **Docker 部署**。
 
@@ -200,7 +298,7 @@ wails3 doctor
 ### 第五步：获取源代码
 
 ```bash
-git clone <你的仓库地址> hyperliquid-agent
+git clone https://github.com/Alby1228/hyperliquid-agent.git hyperliquid-agent
 cd hyperliquid-agent
 ```
 
