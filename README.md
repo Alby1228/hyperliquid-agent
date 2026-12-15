@@ -1,5 +1,21 @@
 # Hyperliquid Trading Agent
 
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) ![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white) ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+
+**Multi-agent trading research and execution for Hyperliquid, in a desktop app.** Bring market context, agent votes, risk controls and order management together in one place.
+
+Five specialist agents (technical, derivatives, sentiment, on-chain and risk) vote before a chief agent makes the final decision. A market scanner, external data feeds and a decision ledger help you explore the workflow. The Go + React app also supports a headless server mode.
+
+**Start here:** [功能特性](#功能特性) · [技术栈](#技术栈) · [项目结构](#项目结构) · [从零运行](#在一台全新机器上从零运行)
+
+**Risk:** Trading is risky and AI decisions can be wrong. This project is not financial advice and does not guarantee returns. Start on testnet, review configuration and risk limits, and protect wallet keys before using real funds.
+
+If this project helps you explore multi-agent trading, a star is appreciated. Issues and pull requests are welcome!
+
+**License:** [Apache License 2.0](LICENSE).
+
+---
+
 基于 AI 多智能体（Multi-Agent）的 Hyperliquid 交易所自动交易桌面应用。
 
 由 [Wails3](https://v3.wails.io/) 构建：Go 后端 + React 前端，打包为单个原生桌面程序。同时支持 **Server 模式**（无 GUI，HTTP API）和 **Docker 部署**。
