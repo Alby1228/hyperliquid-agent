@@ -14,6 +14,8 @@ Bring market context, specialist votes, risk controls and order management toget
 
 ## How it works
 
+![Hyperliquid Trading Agent architecture](architecture.png)
+
 `Scanner + data feeds → five specialist votes → veto / consensus gate → chief decision → orders and decision ledger`
 
 Technical, derivatives, sentiment, on-chain and risk agents vote in parallel; a chief agent makes the final decision. The ledger records votes, veto reasons, the chief decision and execution results so the workflow can be inspected.
